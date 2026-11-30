@@ -94,6 +94,8 @@ Módulos:
 - `curso` — conclusão de cursos (`entity`, `repository`, `service`, `controller`, `dto`); depende de `aluno`
 - `assinatura` — `domain/Assinatura` + camadas de persistência/API; depende de `aluno`
 - `contribuicao` — `domain/Contribuicao`, `domain/MesDeContribuicoes` + camadas de persistência/API (ranking e vencedor); depende de `aluno`
+- `evento` — módulo neutro da outbox transacional: `domain/EventoDeDominio`, `OutboxPublisher`, `OutboxDispatcher`, `ProcessadorDeEvento` e o adapter JPA da tabela `evento_outbox`
+- `notificacao` — consumidor do evento `CURSO_CONCLUIDO`: `NotificacaoCursoConcluidoConsumidor`, `EmailPort` e `LogEmailAdapter` (e-mail simulado no log)
 - `shared` — componentes transversais (`ApiExceptionHandler`, `RecursoNaoEncontradoException`)
 
 **Regras de arquitetura verificadas no build** (`ArquiteturaTest`, ArchUnit; estágio 2a do Jenkins): módulos sem ciclos; `domain` sem Spring/JPA; `entity`/`repository` de um módulo não são acessados por outro; services de `curso`, `assinatura` e `contribuicao` não conhecem JPA e acessam o aluno só pela `AlunoPort`; portas ficam no pacote `service`. Exceção conhecida e documentada no teste: `AlunoEntity` (dívida técnica, hoje restrita aos adapters e às associações JPA).
@@ -128,6 +130,334 @@ SPA Vue 3 + Vite simples, criada apenas para testar e validar manualmente as fun
 | POST   | `/api/meses/{descricao}/contribuicoes`         | Registra contribuição do aluno no mês        |
 | GET    | `/api/meses/{descricao}/ranking`               | Consulta o ranking do mês: uma linha por aluno, com `pontos` (soma dos pesos), em ordem decrescente |
 | POST   | `/api/meses/{descricao}/encerrar`              | Apura o vencedor do mês pela soma dos pesos (com sorteio em empate). Idempotente: o mês é apurado uma única vez; chamadas seguintes devolvem o mesmo vencedor sem novo curso. Mês encerrado não aceita novas contribuições (409) |
+
+## Arquitetura — C4 Model
+
+Documentação da arquitetura nos quatro níveis do C4 (Contexto, Containers, Componentes e Código), mais um diagrama dinâmico do fluxo de conclusão de curso. As decisões que levaram a este desenho estão nos ADRs em [docs/arquitetura](docs/arquitetura/README.md): [ADR-001](docs/arquitetura/ADR_desafio1.md) (monólito modular), [ADR-002](docs/arquitetura/ADR_desafio2.md) (Ports & Adapters) e [ADR-004](docs/arquitetura/ADR_desafio4.md) (Transactional Outbox).
+
+**Legenda das comunicações:** `[síncrono]` = chamada que aguarda a resposta (REST/JSON, JDBC, chamada em memória); `[assíncrono]` = entrega desacoplada depois do commit (outbox + dispatcher agendado).
+
+### Nível 1 — Contexto do Sistema
+
+Quem usa a plataforma e com quais sistemas externos ela se relaciona.
+
+```mermaid
+graph TD
+    aluno["Aluno<br/>[Pessoa]<br/>Contribui no fórum, conclui cursos,<br/>paga a mensalidade e recebe notificações"]
+    adm["Administrador da plataforma<br/>[Pessoa]<br/>Encerra o mês, gerencia assinaturas<br/>e acompanha o ranking"]
+    dev["Equipe de desenvolvimento<br/>[Pessoa]<br/>Faz commits via branch e pull request"]
+
+    sistema["Plataforma de Gamificação<br/>para Educação Continuada<br/>[Sistema de software]<br/>Ranking mensal, conquistas (+3 cursos, Premium),<br/>assinaturas e notificações"]
+
+    email["Provedor de E-mail<br/>[Sistema externo]<br/>Hoje simulado pelo LogEmailAdapter"]
+    github["GitHub<br/>[Sistema externo]<br/>Repositório de código-fonte"]
+    jenkins["Jenkins<br/>[Sistema externo de CI/CD]<br/>Testes, qualidade e deploy em HOMOL"]
+
+    aluno -->|"Usa via navegador [HTTP]"| sistema
+    adm -->|"Usa via navegador [HTTP]"| sistema
+    sistema -->|"Envia e-mail de curso concluído [assíncrono]"| email
+    email -.->|"Notifica"| aluno
+    dev -->|"git push / pull request"| github
+    jenkins -->|"Checkout do código"| github
+    jenkins -->|"Build, testes e deploy em HOMOL"| sistema
+```
+
+### Nível 2 — Containers
+
+Cada container corresponde a um serviço do `docker-compose.yml` (sobe tudo com `docker compose up --build`).
+
+```mermaid
+graph TD
+    aluno["Aluno / Administrador<br/>[Pessoa]"]
+    email["Provedor de E-mail<br/>[Sistema externo]<br/>Simulado pelo LogEmailAdapter"]
+
+    subgraph plataforma ["Plataforma de Gamificação (limite do sistema)"]
+        spa["Frontend<br/>[Container: Vue 3 + Vite, :5173]<br/>Abas Alunos, Meses, Assinaturas e Cursos;<br/>repassa /api para a API (proxy do Vite)"]
+        api["API Core<br/>[Container: Java 17 / Spring Boot 3.3.3, :8080]<br/>Monólito modular: aluno, curso, assinatura,<br/>contribuicao, evento, notificacao, shared"]
+        db[("PostgreSQL 16<br/>[Container: banco relacional, :5432]<br/>aluno, curso, assinatura, contribuicao,<br/>mes_de_contribuicoes, evento_outbox")]
+        pgadmin["pgAdmin 4<br/>[Container: administração do banco, :5050]"]
+    end
+
+    subgraph obs ["Observabilidade"]
+        prom["Prometheus<br/>[Container, :9090]<br/>Coleta /actuator/prometheus<br/>(inclui métricas da outbox)"]
+        graf["Grafana<br/>[Container, :3000]<br/>Dashboards"]
+    end
+
+    aluno -->|"Usa [HTTP]"| spa
+    spa -->|"REST/JSON /api/... [síncrono]"| api
+    api -->|"Lê/grava via JPA [JDBC, síncrono]"| db
+    api -->|"Dispatcher da outbox entrega o e-mail<br/>após o commit [assíncrono]"| email
+    pgadmin -->|"Consulta [SQL]"| db
+    prom -->|"Scrape a cada 15 s [HTTP]"| api
+    graf -->|"Consulta [PromQL]"| prom
+```
+
+| Container | Tecnologia | Porta (host) | Responsabilidade |
+|---|---|---|---|
+| `frontend` | Vue 3 + Vite (Node 20) | 5173 | Interface para validar os endpoints; sem regra de negócio |
+| `app` | Java 17, Spring Boot 3.3.3, JPA, Actuator | 8080 | API REST e todas as regras de negócio (monólito modular) |
+| `postgres` | PostgreSQL 16 | 5432 | Persistência, incluindo a tabela `evento_outbox` |
+| `pgadmin` | pgAdmin 4 | 5050 | Administração do banco (`admin@admin.com` / `admin`) |
+| `prometheus` | Prometheus | 9090 | Coleta de métricas da API |
+| `grafana` | Grafana | 3000 | Dashboards (`admin` / `admin`) |
+
+### Nível 3 — Componentes da API Core
+
+#### 3a. Módulos de negócio (Ports & Adapters seletivo — ADR-002)
+
+Todos os módulos seguem o mesmo desenho: o controller chama o service; o service orquestra o domínio e acessa a persistência **somente por portas**; os adapters JPA implementam as portas. As setas pontilhadas indicam "implementa".
+
+```mermaid
+graph TD
+    spa["Frontend Vue 3<br/>[Container]"]
+    db[("PostgreSQL 16<br/>[Container]")]
+
+    subgraph core ["API Core [Container: Spring Boot]"]
+        subgraph m_contrib ["Módulo contribuicao"]
+            c_ctrl["MesDeContribuicoesController<br/>[REST]"]
+            c_svc["MesDeContribuicoesService<br/>[application service]"]
+            c_port["MesDeContribuicoesPort<br/>[porta]"]
+            c_dom["MesDeContribuicoes, Contribuicao,<br/>Sorteador, PosicaoRanking<br/>[domínio]"]
+            c_adp["MesDeContribuicoesJpaAdapter<br/>[adapter, SELECT FOR UPDATE]"]
+        end
+
+        subgraph m_curso ["Módulo curso"]
+            k_ctrl["CursoController<br/>[REST]"]
+            k_svc["CursoService<br/>[application service, @Transactional]"]
+            k_port["CursoPort<br/>[porta]"]
+            k_adp["CursoJpaAdapter<br/>[adapter]"]
+        end
+
+        subgraph m_assin ["Módulo assinatura"]
+            s_ctrl["AssinaturaController<br/>[REST]"]
+            s_svc["AssinaturaService<br/>[application service]"]
+            s_port["AssinaturaPort<br/>[porta]"]
+            s_dom["Assinatura<br/>[domínio]"]
+            s_adp["AssinaturaJpaAdapter<br/>[adapter]"]
+        end
+
+        subgraph m_aluno ["Módulo aluno (módulo base)"]
+            a_ctrl["AlunoController<br/>[REST]"]
+            a_port["AlunoPort<br/>[porta]"]
+            a_svc["AlunoService<br/>[implementa a porta]"]
+            a_dom["Aluno, Curso (VO), ConclusaoDeCurso<br/>[domínio: +3 cursos, Premium com 12]"]
+        end
+
+        shared["ApiExceptionHandler,<br/>RecursoNaoEncontradoException<br/>[shared]"]
+        pub["EventoPublisherPort<br/>[porta do módulo evento]"]
+    end
+
+    spa -->|"REST/JSON"| c_ctrl
+    spa -->|"REST/JSON"| k_ctrl
+    spa -->|"REST/JSON"| s_ctrl
+    spa -->|"REST/JSON"| a_ctrl
+
+    c_ctrl --> c_svc
+    c_svc --> c_port
+    c_svc --> c_dom
+    c_svc --> a_port
+    c_adp -.-> c_port
+
+    k_ctrl --> k_svc
+    k_svc --> k_port
+    k_svc --> a_port
+    k_svc -->|"publica CURSO_CONCLUIDO"| pub
+    k_adp -.-> k_port
+
+    s_ctrl --> s_svc
+    s_svc --> s_port
+    s_svc --> s_dom
+    s_svc --> a_port
+    s_adp -.-> s_port
+
+    a_ctrl --> a_svc
+    a_svc -.-> a_port
+    a_svc --> a_dom
+    c_dom --> a_dom
+    s_dom --> a_dom
+
+    c_adp -->|"JDBC"| db
+    k_adp -->|"JDBC"| db
+    s_adp -->|"JDBC"| db
+    a_svc -->|"JDBC"| db
+    core -.-> shared
+```
+
+#### 3b. Eventos e notificação (Transactional Outbox — ADR-004)
+
+```mermaid
+graph TD
+    k_svc["CursoService<br/>[módulo curso: produtor]"]
+    db[("PostgreSQL 16<br/>tabela evento_outbox")]
+    email["Provedor de E-mail<br/>[Sistema externo]"]
+    prom["Prometheus<br/>[Container]"]
+
+    subgraph m_evento ["Módulo evento (neutro)"]
+        pubport["EventoPublisherPort<br/>[porta]"]
+        pub["OutboxPublisher<br/>[Propagation.MANDATORY:<br/>só publica dentro da transação]"]
+        disp["OutboxDispatcher<br/>[@Scheduled, a cada 5 s, lote de 50]"]
+        proc["ProcessadorDeEvento<br/>[1 evento por transação,<br/>FOR UPDATE, backoff 30 s → 240 s]"]
+        evport["EventoPort<br/>[porta]"]
+        evadp["EventoJpaAdapter<br/>[adapter]"]
+        consport["EventoConsumidorPort<br/>[porta]"]
+        evdom["EventoDeDominio<br/>[domínio: PENDENTE, ENVIADO, FALHOU]"]
+    end
+
+    subgraph m_notif ["Módulo notificacao (consumidor)"]
+        cons["NotificacaoCursoConcluidoConsumidor"]
+        emailport["EmailPort<br/>[porta]"]
+        logadp["LogEmailAdapter<br/>[adapter: escreve no log]"]
+    end
+
+    k_svc -->|"publicar(tipo, payload)<br/>mesma transação [síncrono]"| pubport
+    pub -.-> pubport
+    pub --> evport
+    evadp -.-> evport
+    evadp -->|"INSERT no mesmo commit"| db
+    disp -->|"ids prontos para entrega [assíncrono]"| proc
+    proc --> evport
+    proc --> evdom
+    proc -->|"entrega"| consport
+    cons -.-> consport
+    cons --> emailport
+    logadp -.-> emailport
+    logadp -->|"Message-ID = id do evento"| email
+    prom -->|"outbox_eventos_pendentes,<br/>outbox_eventos_falhos,<br/>outbox_eventos_processados_total"| disp
+```
+
+### Nível 4 — Código (domínio)
+
+Classes de domínio puro (sem Spring/JPA, regra verificada pelo `ArquiteturaTest`), com 100% de cobertura de testes.
+
+```mermaid
+classDiagram
+    class Aluno {
+        -String nome
+        -int cursosConcluidos
+        -int moedas
+        -Plano plano
+        +ganharCurso()
+        +concluirCurso(Curso curso, double media) ConclusaoDeCurso
+        -promoverSeAtingiuDozeCursos() boolean
+    }
+    class Plano {
+        <<enumeration>>
+        BASICO
+        PREMIUM
+    }
+    class Curso {
+        <<value object>>
+        -String nome
+    }
+    class ConclusaoDeCurso {
+        <<record>>
+        cursoNome
+        media
+        cursosGanhos
+    }
+    class Assinatura {
+        -Aluno aluno
+        -boolean ativa
+        -boolean pagamentoRealizado
+        +registrarPagamento()
+        +encerrarMes()
+    }
+    class Contribuicao {
+        -Aluno aluno
+        -double peso
+    }
+    class MesDeContribuicoes {
+        -String descricao
+        -List~Contribuicao~ contribuicoes
+        -Sorteador sorteador
+        -boolean encerrado
+        -Aluno vencedor
+        +registrar(Contribuicao) boolean
+        +ranking() List~PosicaoRanking~
+        +apurarVencedor() Aluno
+        +encerrar() Aluno
+        +restaurar(...)$ MesDeContribuicoes
+    }
+    class Sorteador {
+        <<interface>>
+        +sortear(int limite) int
+        +aleatorio()$ Sorteador
+    }
+    class PosicaoRanking {
+        <<record>>
+        Aluno aluno
+        double pontos
+    }
+    class CursoConcluido {
+        <<record>>
+        alunoNome
+        cursoNome
+        media
+        cursosGanhos
+        +de(Aluno, ConclusaoDeCurso)$ CursoConcluido
+    }
+    class EventoDeDominio {
+        -UUID id
+        -String tipo
+        -String payload
+        -Status status
+        -int tentativas
+        -Instant proximaTentativaEm
+        +novo(tipo, payload, agora)$ EventoDeDominio
+        +estaProntoParaEntrega(Instant) boolean
+        +marcarEnviado()
+        +registrarFalha(String erro, Instant agora)
+    }
+
+    Aluno --> Plano
+    Aluno ..> Curso : usa
+    Aluno ..> ConclusaoDeCurso : cria
+    Assinatura --> Aluno
+    Contribuicao --> Aluno
+    MesDeContribuicoes "1" o-- "*" Contribuicao
+    MesDeContribuicoes --> Sorteador
+    MesDeContribuicoes ..> PosicaoRanking : cria
+    MesDeContribuicoes --> Aluno : vencedor
+    CursoConcluido ..> ConclusaoDeCurso : montado a partir de
+```
+
+### Diagrama dinâmico — Conclusão de curso (síncrono + assíncrono)
+
+A resposta ao aluno é **síncrona** (REST): conclusão, recompensa e evento são gravados no mesmo commit. A notificação é **assíncrona**: o dispatcher entrega o evento depois do commit, sem que uma falha no e-mail desfaça a conclusão.
+
+```mermaid
+sequenceDiagram
+    actor Aluno
+    participant SPA as Frontend Vue
+    participant Ctrl as CursoController
+    participant Svc as CursoService
+    participant Dom as Aluno (domínio)
+    participant Pub as OutboxPublisher
+    participant DB as PostgreSQL
+    participant Disp as OutboxDispatcher
+    participant Notif as NotificacaoCursoConcluidoConsumidor
+    participant Mail as Provedor de E-mail
+
+    Aluno->>SPA: Conclui curso (média)
+    SPA->>Ctrl: POST /api/alunos/{nome}/cursos
+    Ctrl->>Svc: concluirCurso(alunoNome, cursoNome, media)
+    Note over Svc,DB: @Transactional (síncrono)
+    Svc->>Dom: concluirCurso(curso, media)
+    Dom-->>Svc: ConclusaoDeCurso (+3 cursos / Premium)
+    Svc->>Pub: publicar(CURSO_CONCLUIDO)
+    Pub->>DB: INSERT evento_outbox (PENDENTE)
+    Svc->>DB: COMMIT (aluno + recompensa + evento)
+    Ctrl-->>SPA: 200 + AlunoResponse (resposta imediata)
+    Note over Disp,Mail: Depois do commit (assíncrono, a cada 5 s)
+    Disp->>DB: busca pendentes (SELECT FOR UPDATE)
+    Disp->>Notif: entrega o evento
+    Notif->>Mail: envia e-mail (Message-ID = id do evento)
+    alt sucesso
+        Disp->>DB: status ENVIADO
+    else falha
+        Disp->>DB: reagenda com backoff (5ª falha: FALHOU)
+    end
+```
 
 ## Como rodar os testes com cobertura
 
@@ -181,6 +511,29 @@ npm run dev
 - As chamadas para `/api` são redirecionadas pelo proxy do Vite (`vite.config.js`) para `http://localhost:8080`
 
 ## Como rodar via Docker Compose
+
+### Execução padrão (comando único)
+
+Na raiz do projeto, com o Docker em execução:
+
+```bash
+docker compose up --build
+```
+
+Esse comando usa o `docker-compose.yml` da raiz e sobe a aplicação completa: **app** (perfil `dev`), **postgres**, **pgadmin**, **frontend**, **prometheus** e **grafana**. As tabelas, incluindo a `evento_outbox`, são criadas automaticamente (`ddl-auto=update`).
+
+| Serviço | URL |
+|---|---|
+| Frontend | http://localhost:5173 |
+| API | http://localhost:8080/api/alunos |
+| Health check | http://localhost:8080/actuator/health |
+| pgAdmin | http://localhost:5050 (`admin@admin.com` / `admin`; host `postgres`, porta `5432`) |
+| Prometheus | http://localhost:9090 |
+| Grafana | http://localhost:3000 (`admin` / `admin`) |
+
+As portas 8080, 5173, 5432, 5050, 9090 e 3000 precisam estar livres. Para encerrar: `Ctrl+C` (ou `docker compose down -v` para remover também os volumes).
+
+### Ambientes do pipeline (dev, homol, prod)
 
 ```bash
 # dev
