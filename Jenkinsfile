@@ -9,6 +9,7 @@ pipeline {
         // sao acessados pela rede do Compose (nomes de servico), nao por localhost.
         HOMOL_NETWORK = 'gamification-homol_net'
         APP_URL = 'http://app:8080'
+        ML_URL = 'http://ml-service:8000'
     }
 
     options {
@@ -40,6 +41,15 @@ pipeline {
         stage('2b - CI - Consistência Transacional (Outbox, ASR-6)') {
             steps {
                 sh 'mvn -B test -Dtest=AtomicidadeDaConclusaoIntegrationTest,OutboxDispatcherTest,EventoDeDominioTest'
+            }
+        }
+
+        // RF02 / ASR-7: testes pytest do serviço Python de classificação. Rodam dentro do
+        // `docker build` (estágio `test` do ml-service/Dockerfile), então o Jenkins não
+        // precisa de Python instalado; um teste falhando reprova o build da imagem.
+        stage('2c - CI - Serviço ML (pytest)') {
+            steps {
+                sh 'docker build --target test -t gamification-ml-service:test-$IMAGE_TAG ml-service'
             }
         }
 
@@ -105,6 +115,19 @@ pipeline {
                     docker compose -f $COMPOSE_FILE logs --tail=100 app
                     exit 1
                 '''
+                sh '''
+                    for i in $(seq 1 12); do
+                        if curl -fsS $ML_URL/health | grep -q '"status":"UP"'; then
+                            echo "Servico ML saudavel (tentativa $i/12)."
+                            exit 0
+                        fi
+                        echo "Servico ML ainda nao pronto. Tentativa $i/12..."
+                        sleep 5
+                    done
+                    echo "Health check do servico ML falhou."
+                    docker compose -f $COMPOSE_FILE logs --tail=100 ml-service
+                    exit 1
+                '''
             }
         }
 
@@ -117,6 +140,7 @@ pipeline {
         stage('9 - Observabilidade') {
             steps {
                 echo 'API:        http://localhost:8081  (actuator: /actuator/health, /actuator/prometheus)'
+                echo 'Servico ML: http://localhost:8001  (FastAPI: /health, /docs)'
                 echo 'Frontend:   http://localhost:5174'
                 echo 'Prometheus: http://localhost:9091'
                 echo 'Grafana:    http://localhost:3001  (admin / admin)'

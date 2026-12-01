@@ -39,17 +39,28 @@ services:
     networks:
       - app_net
 
+  ml-service:
+    build: ./ml-service
+    restart: always
+    ports:
+      - "8000:8000"
+    networks:
+      - app_net
+
   app:
     build: .
     restart: always
     depends_on:
       postgres:
         condition: service_healthy
+      ml-service:
+        condition: service_started
     environment:
       SPRING_PROFILES_ACTIVE: dev
       DB_URL: jdbc:postgresql://postgres:5432/gamificationdb_dev
       DB_USER: postgres
       DB_PASSWORD: postgres
+      ML_SERVICE_URL: http://ml-service:8000
     ports:
       - "8080:8080"
     networks:

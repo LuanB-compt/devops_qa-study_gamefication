@@ -32,6 +32,7 @@ req "Registra pagamento"         POST /api/assinaturas/Luan/pagamento
 req "Registra contribuicao"      POST /api/meses/set-2026/contribuicoes '{"alunoNome":"Luan","peso":1.0}'
 req "Consulta ranking"           GET  /api/meses/set-2026/ranking
 req "Conclui curso (media 8.5)"  POST /api/alunos/Luan/cursos '{"cursoNome":"DevOps","media":8.5}'
+req "Classifica competencia (ML)" POST /api/alunos/Luan/classificacao
 req "Actuator health"            GET  /actuator/health
 req "Actuator prometheus"        GET  /actuator/prometheus
 

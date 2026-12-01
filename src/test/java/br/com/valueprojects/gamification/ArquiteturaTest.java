@@ -73,7 +73,8 @@ public class ArquiteturaTest {
     @ArchTest
     static final ArchRule application_services_acessam_aluno_so_pela_porta = noClasses()
             .that().resideInAnyPackage(
-                    BASE + "curso.service..", BASE + "assinatura.service..", BASE + "contribuicao.service..")
+                    BASE + "curso.service..", BASE + "assinatura.service..", BASE + "contribuicao.service..",
+                    BASE + "competencia.service..")
             .should().dependOnClassesThat().haveFullyQualifiedName(BASE + "aluno.service.AlunoService");
 
     // 6) Portas são interfaces do lado da aplicação: ficam no pacote service, nunca junto
@@ -112,6 +113,16 @@ public class ArquiteturaTest {
     static final ArchRule so_o_modulo_evento_acessa_a_outbox = noClasses()
             .that().resideOutsideOfPackage(BASE + "evento..")
             .should().dependOnClassesThat().resideInAnyPackage(BASE + "evento.entity..", BASE + "evento.repository..");
+
+    // 10) ASR-7 (RF02): o caso de uso de classificação não conhece o cliente HTTP nem o
+    //     adapter REST; fala com o serviço Python só pela ClassificadorDeCompetenciaPort.
+    //     Trocar o modelo simulado por um real (ou o transporte) não toca no Core.
+    @ArchTest
+    static final ArchRule classificacao_nao_conhece_http_nem_o_adapter = noClasses()
+            .that().resideInAnyPackage(BASE + "competencia.service..", BASE + "competencia.domain..")
+            .should().dependOnClassesThat().resideInAnyPackage(
+                    "org.springframework.web.client..", "org.springframework.http..",
+                    BASE + "competencia.adapter..", "jakarta.persistence..", "..entity..", "..repository..");
 
     // Atenção: a condição já registra a VIOLAÇÃO; por isso é usada com classes() e não
     // noClasses() (a dupla negação deixaria a regra vácua — foi pego por teste de mutação).
