@@ -54,6 +54,38 @@ export function concluirCurso(alunoNome, cursoNome, media) {
   })
 }
 
+// Colaboradores (RF01)
+export function cadastrarColaborador(matricula, nome, email, cargo) {
+  return request('/colaboradores', {
+    method: 'POST',
+    body: JSON.stringify({ matricula, nome, email, cargo })
+  })
+}
+
+export function listarColaboradores() {
+  return request('/colaboradores')
+}
+
+export function buscarColaborador(id) {
+  return request(`/colaboradores/${encodeURIComponent(id)}`)
+}
+
+// Catalogo de cursos (RF01)
+export function cadastrarCursoCatalogo(codigo, titulo, descricao, cargaHoraria) {
+  return request('/catalogo/cursos', {
+    method: 'POST',
+    body: JSON.stringify({ codigo, titulo, descricao, cargaHoraria })
+  })
+}
+
+export function listarCatalogo() {
+  return request('/catalogo/cursos')
+}
+
+export function buscarCursoCatalogo(id) {
+  return request(`/catalogo/cursos/${encodeURIComponent(id)}`)
+}
+
 // Mes de contribuicoes
 export async function registrarContribuicao(descricao, alunoNome, peso) {
   const response = await fetch(`${BASE_URL}/meses/${encodeURIComponent(descricao)}/contribuicoes`, {
