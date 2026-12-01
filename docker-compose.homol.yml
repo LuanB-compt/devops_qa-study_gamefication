@@ -36,6 +36,14 @@ services:
     networks:
       - app_net
 
+  ml-service:
+    build: ./ml-service
+    image: gamification-ml-service:${IMAGE_TAG:-local}
+    ports:
+      - "8001:8000"
+    networks:
+      - app_net
+
   app:
     build:
       context: .
@@ -44,11 +52,14 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      ml-service:
+        condition: service_started
     environment:
       SPRING_PROFILES_ACTIVE: homol
       DB_URL: jdbc:postgresql://postgres:5432/gamificationdb_homol
       DB_USER: postgres
       DB_PASSWORD: postgres
+      ML_SERVICE_URL: http://ml-service:8000
     ports:
       - "8081:8080"
     networks:

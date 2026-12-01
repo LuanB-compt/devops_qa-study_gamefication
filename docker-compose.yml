@@ -1,0 +1,111 @@
+# Compose padrao da entrega (AF): sobe a aplicacao completa com UM unico comando:
+#
+#   docker compose up --build
+#
+# Servicos: PostgreSQL, pgAdmin, API Spring Boot (perfil dev), frontend Vue,
+# Prometheus e Grafana. Os arquivos docker-compose.dev/homol/prod.yml continuam
+# existindo para os ambientes do pipeline (usados sempre com -f).
+name: gamification
+
+services:
+  postgres:
+    image: postgres:16
+    hostname: postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: gamificationdb_dev
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d gamificationdb_dev"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - app_net
+
+  pgadmin:
+    image: dpage/pgadmin4:9
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@admin.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+    ports:
+      - "5050:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    networks:
+      - app_net
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Perfil dev: ddl-auto=update cria as tabelas (inclusive evento_outbox) na subida.
+      SPRING_PROFILES_ACTIVE: dev
+      DB_URL: jdbc:postgresql://postgres:5432/gamificationdb_dev
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+    ports:
+      - "8080:8080"
+    networks:
+      - app_net
+
+  frontend:
+    # Sem bind mount do codigo-fonte: a imagem ja contem o frontend, o que evita
+    # problemas de volume em pastas sincronizadas (OneDrive) e no Windows.
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      VITE_API_PROXY_TARGET: http://app:8080
+    ports:
+      - "5173:5173"
+    networks:
+      - app_net
+
+  prometheus:
+    build: ./prometheus
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "9090:9090"
+    networks:
+      - app_net
+
+  grafana:
+    build: ./grafana
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    ports:
+      - "3000:3000"
+    networks:
+      - app_net
+
+volumes:
+  pg_data:
+  pgadmin_data:
+
+networks:
+  app_net:
+    name: gamification_net

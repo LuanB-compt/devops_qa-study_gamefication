@@ -21,4 +21,16 @@ public class ApiExceptionHandler {
     public ResponseEntity<String> tratarNaoEncontrado(RuntimeException ex) {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ex.getMessage());
     }
+
+    /** RF01: cadastro com identificador de negócio já existente (matrícula, código do curso). */
+    @ExceptionHandler(RecursoDuplicadoException.class)
+    public ResponseEntity<String> tratarDuplicado(RecursoDuplicadoException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ex.getMessage());
+    }
+
+    /** RF02: o serviço de ML está fora do ar ou respondeu fora do contrato. */
+    @ExceptionHandler(ServicoExternoIndisponivelException.class)
+    public ResponseEntity<String> tratarServicoIndisponivel(ServicoExternoIndisponivelException ex) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(ex.getMessage());
+    }
 }

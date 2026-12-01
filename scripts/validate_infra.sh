@@ -60,6 +60,7 @@ wait_until "postgres healthy" 30 5 is_healthy "$PG_CID"
 wait_until "app /actuator/health = UP" 24 5 \
   bash -c "curl -fsS http://localhost:8081/actuator/health | grep -q '\"status\":\"UP\"'"
 wait_until "app /actuator/prometheus responde 200" 6 5 http_200 http://localhost:8081/actuator/prometheus
+wait_until "ml-service /health responde 200" 12 5 http_200 http://localhost:8001/health
 wait_until "pgadmin responde 200"    24 5 http_200 http://localhost:5051/misc/ping
 wait_until "prometheus responde 200" 12 5 http_200 http://localhost:9091/-/ready
 wait_until "grafana responde 200"    12 5 http_200 http://localhost:3001/api/health

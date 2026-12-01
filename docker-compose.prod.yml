@@ -23,6 +23,14 @@ services:
     networks:
       - app_net
 
+  # Sem porta publicada: só o app (rede interna) chama o serviço de ML.
+  ml-service:
+    build: ./ml-service
+    image: gamification-ml-service:${IMAGE_TAG:-prod}
+    restart: unless-stopped
+    networks:
+      - app_net
+
   app:
     build:
       context: .
@@ -32,11 +40,14 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      ml-service:
+        condition: service_started
     environment:
       SPRING_PROFILES_ACTIVE: prod
       DB_URL: jdbc:postgresql://postgres:5432/gamificationdb_prod
       DB_USER: ${DB_USER:-gamification}
       DB_PASSWORD: ${DB_PASSWORD:?defina DB_PASSWORD no ambiente}
+      ML_SERVICE_URL: http://ml-service:8000
     ports:
       - "8082:8080"
     networks:
