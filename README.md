@@ -107,7 +107,18 @@ Serviço Python (FastAPI) que classifica o nível de competência: `INICIANTE`, 
 | Método | Endpoint                   | Descrição |
 |--------|----------------------------|-----------|
 | POST   | `/api/v1/classificacoes`   | Recebe `{colaboradorId, cursosConcluidos, premium}` e devolve `{colaboradorId, nivel, score, modeloVersao}` |
-| GET    | `/health`                  | `{"status":"UP"}` |
+| GET    | `/health`                  | `{"status":"UP","modeloVersao":"..."}` |
+
+Estrutura (`ml-service/app/`):
+
+- `schemas.py`: contrato REST (Pydantic)
+- `domain.py`: `NivelCompetencia`, `PerfilColaborador` (features) e `Predicao`
+- `classificadores/base.py`: interface `ClassificadorDeCompetencia` (`versao`, `prever`)
+- `classificadores/aleatorio.py`: `ClassificadorAleatorio`, o modelo simulado atual
+- `classificadores/fabrica.py`: escolhe a implementação pela variável `ML_CLASSIFICADOR` (padrão `aleatorio`)
+- `api.py` / `main.py`: rotas com o classificador injetado (`Depends`) e `create_app`
+
+Para usar um modelo real: criar uma subclasse de `ClassificadorDeCompetencia` que carrega o artefato no `__init__`, registrá-la em `fabrica.py` e definir `ML_CLASSIFICADOR`. O contrato REST e o Core não mudam.
 
 ```bash
 # testes do serviço Python (sem instalar Python, como na pipeline)

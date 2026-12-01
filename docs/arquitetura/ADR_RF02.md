@@ -62,14 +62,23 @@ POST /api/v1/classificacoes
 { "colaboradorId": "Ana", "nivel": "INTERMEDIARIO", "score": 0.73, "modeloVersao": "mock-random-1.0" }
 
 422: payload inválido (validação Pydantic)
-GET /health → { "status": "UP" }
+GET /health → { "status": "UP", "modeloVersao": "mock-random-1.0" }
 ```
 
 **Endpoint exposto pelo Core:** `POST /api/alunos/{alunoNome}/classificacao` → `{ alunoNome, nivel, score, modeloVersao }`. Responde 404 para aluno inexistente e 503 para serviço de ML indisponível ou resposta fora do contrato. Usa POST porque cada chamada é uma nova inferência. Nada é persistido, então não há DDL em produção.
 
 **Como a implementação atende ao ASR-7:**
 
-- **Serviço de ML isolado:** `ml-service/app/main.py` concentra a "inferência" em `classificar()`, com o gerador aleatório injetável para os testes serem determinísticos. O `Dockerfile` é multi-stage (`python:3.12-slim`, usuário não-root, `HEALTHCHECK`), e só a etapa `runtime` vai para os ambientes.
+- **Serviço de ML isolado e preparado para um modelo real:** o `ml-service` aplica, em Python, a mesma ideia de porta do Core:
+  - **`schemas.py`** guarda o contrato REST (Pydantic, camelCase) e o converte em `PerfilColaborador`.
+  - **`domain.py`** reúne `NivelCompetencia`, `PerfilColaborador` (features) e `Predicao` (nível + score, validado entre 0 e 1).
+  - **`classificadores/base.py`** define a interface `ClassificadorDeCompetencia` (ABC), com `versao` e `prever(perfil) -> Predicao`.
+  - **`classificadores/aleatorio.py`** traz `ClassificadorAleatorio`, a única implementação hoje: `random.choice` + score aleatório, com gerador injetável para testes determinísticos.
+  - **`classificadores/fabrica.py`** escolhe a implementação por `ML_CLASSIFICADOR` (padrão `aleatorio`). Um nome desconhecido impede a subida do serviço.
+  - **`api.py`** recebe o classificador por injeção de dependência (`Depends`) e só traduz o contrato. **`main.py`** (`create_app`) cria o classificador uma única vez, na subida.
+
+  Para usar um modelo real, basta criar uma subclasse que carrega o artefato no `__init__`, registrá-la na fábrica e definir `ML_CLASSIFICADOR`. API, contrato e Core não mudam.
+- **Imagem:** o `Dockerfile` é multi-stage (`python:3.12-slim`, usuário não-root, `HEALTHCHECK`), e só a etapa `runtime` vai para os ambientes.
 - **Porta no Core:** `ClassificadorDeCompetenciaPort` (pacote `service`, em termos de domínio: recebe `Aluno` e devolve `ClassificacaoDeCompetencia`). O `ClassificacaoDeCompetenciaService` só orquestra: obtém o aluno pela `AlunoPort` e chama a porta.
 - **Adapter REST:** `ClassificadorMlRestAdapter` (pacote `adapter`) usa `RestClient`, com URL em `ML_SERVICE_URL` e timeout de conexão e leitura de 2 s (`ml.service.timeout-ms`). Qualquer falha (conexão, timeout, 4xx/5xx, corpo vazio, nível desconhecido) vira `ServicoExternoIndisponivelException` (pacote `shared`, neutra), que o `ApiExceptionHandler` traduz para HTTP 503.
 - **Fronteira verificada no build (`ArquiteturaTest`):** a regra 5 passa a incluir `competencia.service`, que acessa o aluno só pela `AlunoPort`. A nova **regra 10** proíbe `competencia.service` e `competencia.domain` de depender de `org.springframework.web.client`, `org.springframework.http`, do pacote `adapter` e de JPA. A regra 6 (portas no pacote `service`) já cobre a porta nova.
@@ -77,7 +86,8 @@ GET /health → { "status": "UP" }
   - `ClassificacaoDeCompetenciaServiceTest`: caso de uso com `FakeAlunoPort` e `FakeClassificadorDeCompetenciaPort`, sem Spring e sem banco.
   - `ClassificadorMlRestAdapterTest`: HTTP simulado com `MockRestServiceServer`. Cobre o contrato enviado e recebido, 5xx, 422, timeout, nível fora do contrato e corpo vazio.
   - `ClassificacaoControllerTest`: MockMvc standalone com o `ApiExceptionHandler`, cobrindo 200, 404 e 503.
-  - `ml-service/tests/test_main.py` (pytest): health, contrato, determinismo com semente, cobertura das 4 classes e 422.
+  - `ml-service/tests/test_classificadores.py` (pytest): interface, determinismo com semente, as 4 classes sorteáveis, validação do score e fábrica.
+  - `ml-service/tests/test_api.py` (pytest): contrato HTTP com um classificador fixo injetado (camelCase → features, health com versão do modelo, 422 sem chamar o modelo), app padrão com o aleatório e `ML_CLASSIFICADOR` inválido.
 - **Pipeline CI/CD (Jenkins):**
   - O novo estágio **2c — Serviço ML (pytest)** executa `docker build --target test ml-service`. O pytest roda dentro do build, então o agente não precisa de Python, e um teste falhando reprova o estágio.
   - O estágio 5 já constrói a imagem do `ml-service` pelo Compose.
@@ -91,7 +101,7 @@ GET /health → { "status": "UP" }
 - **Modelo simulado:** o resultado é aleatório e ignora as features. Ele serve só para validar a integração e o contrato, sem valor de negócio.
 - **Contrato sem versionamento formal além do caminho `/v1`:** mudança incompatível no Python quebra o adapter. Os testes do adapter fixam o contrato do lado Java, e os do pytest o fixam do lado Python.
 - **Sem autenticação entre serviços:** é mitigado em prod pela ausência de porta publicada.
-- **Lacunas de verificação:** nesta etapa, os testes Java (`mvn clean verify`), a imagem Docker e os estágios novos da pipeline não foram executados na máquina de desenvolvimento, que não tem JDK 17 nem Docker. Só o pytest foi executado localmente (5 testes passando).
+- **Lacunas de verificação:** nesta etapa, os testes Java (`mvn clean verify`), a imagem Docker e os estágios novos da pipeline não foram executados na máquina de desenvolvimento, que não tem JDK 17 nem Docker. Só o pytest foi executado localmente (13 testes passando), além de uma chamada real ao `uvicorn` (`/health` e `POST /api/v1/classificacoes`).
 
 ## 6. Evidência da Resolução (Arquitetura C4 Model)
 
@@ -110,7 +120,7 @@ graph TD
             m_aluno["Módulo aluno<br/>[Component]<br/>AlunoPort: cursos e plano"]
         end
 
-        ml["ml-service<br/>[Container: Python 3.12 / FastAPI]<br/>POST /api/v1/classificacoes<br/>Modelo simulado: random.choice"]
+        ml["ml-service<br/>[Container: Python 3.12 / FastAPI]<br/>POST /api/v1/classificacoes<br/>Interface ClassificadorDeCompetencia<br/>Implementação atual: ClassificadorAleatorio (random.choice)"]
 
         db[("PostgreSQL 16<br/>[Container: Banco relacional]<br/>aluno (demais tabelas omitidas)")]
     end

@@ -33,6 +33,6 @@ Cada decisão segue a mesma cadeia: RF → RNF → ASR + RPC → Alternativas �
 | 2 | Mini-lab: mesma suíte no fake e no JPA | `src/test/java/.../MesDeContribuicoesPortContract.java` |
 | 2 | Resultados medidos | [ADR-002, seção 6](ADR_desafio2.md#resultados-medidos) |
 | RF02 | Caso de uso, adapter REST e endpoint sem o container Python | `src/test/java/.../ClassificacaoDeCompetenciaServiceTest.java`, `ClassificadorMlRestAdapterTest.java`, `ClassificacaoControllerTest.java` |
-| RF02 | Testes do serviço Python | `ml-service/tests/test_main.py`; estágio 2c do `Jenkinsfile` |
+| RF02 | Testes do serviço Python | `ml-service/tests/test_classificadores.py`, `ml-service/tests/test_api.py`; estágio 2c do `Jenkinsfile` |
 
 Para reproduzir: `mvn clean verify` e, no serviço Python, `docker build --target test ml-service` (ou `pytest` dentro de `ml-service/`). O relatório de cobertura fica em `target/site/jacoco/index.html`.

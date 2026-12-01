@@ -1,51 +1,26 @@
 """Serviço de classificação de competência (RF02).
 
-O "modelo" é SIMULADO: nenhuma feature é usada no cálculo. O nível sai de
-``random.choice`` sobre um conjunto fixo e o score é uma confiança aleatória.
-Trocar por um modelo real é mudar só ``classificar``; o contrato REST fica igual.
+Monta a aplicação FastAPI e escolhe o classificador pela variável ``ML_CLASSIFICADOR``
+(padrão: ``aleatorio``, o modelo simulado). Trocar por um modelo real é registrar uma
+nova implementação de ``ClassificadorDeCompetencia``; o contrato REST não muda.
 """
 
-import random
+import os
 
 from fastapi import FastAPI
-from pydantic import BaseModel, Field
 
-NIVEIS = ("INICIANTE", "INTERMEDIARIO", "AVANCADO", "ESPECIALISTA")
-MODELO_VERSAO = "mock-random-1.0"
-
-app = FastAPI(title="competencia-ml", version="1.0.0")
-
-_rng = random.Random()
+from app.api import router
+from app.classificadores import CLASSIFICADOR_PADRAO, ClassificadorDeCompetencia, criar_classificador
 
 
-class ClassificacaoRequest(BaseModel):
-    colaboradorId: str = Field(min_length=1)
-    cursosConcluidos: int = Field(ge=0)
-    premium: bool = False
-
-
-class ClassificacaoResponse(BaseModel):
-    colaboradorId: str
-    nivel: str
-    score: float
-    modeloVersao: str
-
-
-def classificar(requisicao: ClassificacaoRequest, rng: random.Random = _rng) -> ClassificacaoResponse:
-    """Simula a inferência. ``rng`` é injetável para os testes serem determinísticos."""
-    return ClassificacaoResponse(
-        colaboradorId=requisicao.colaboradorId,
-        nivel=rng.choice(NIVEIS),
-        score=round(rng.uniform(0.5, 1.0), 2),
-        modeloVersao=MODELO_VERSAO,
+def create_app(classificador: ClassificadorDeCompetencia | None = None) -> FastAPI:
+    """Cria a aplicação. Os testes passam um classificador próprio; em execução, vem da fábrica."""
+    app = FastAPI(title="competencia-ml", version="1.0.0")
+    app.state.classificador = classificador or criar_classificador(
+        os.getenv("ML_CLASSIFICADOR", CLASSIFICADOR_PADRAO)
     )
+    app.include_router(router)
+    return app
 
 
-@app.get("/health")
-def health() -> dict:
-    return {"status": "UP"}
-
-
-@app.post("/api/v1/classificacoes", response_model=ClassificacaoResponse)
-def criar_classificacao(requisicao: ClassificacaoRequest) -> ClassificacaoResponse:
-    return classificar(requisicao)
+app = create_app()
