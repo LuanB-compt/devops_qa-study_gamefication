@@ -61,10 +61,12 @@ public class ArquiteturaTest {
     //    com a persistência só por PORTAS (interfaces no próprio pacote service, em
     //    termos de domínio) cujos adapters JPA ficam no pacote repository.
     //    O módulo aluno fica de fora: não faz parte do escopo desta decisão.
+    //    RF01 (ADR-006): os services de colaborador e catalogo seguem a mesma regra.
     @ArchTest
     static final ArchRule application_services_nao_conhecem_persistencia = noClasses()
             .that().resideInAnyPackage(
-                    BASE + "curso.service..", BASE + "assinatura.service..", BASE + "contribuicao.service..")
+                    BASE + "curso.service..", BASE + "assinatura.service..", BASE + "contribuicao.service..",
+                    BASE + "colaborador.service..", BASE + "catalogo.service..")
             .should().dependOnClassesThat().resideInAnyPackage(
                     "jakarta.persistence..", "org.springframework.data..", "..entity..", "..repository..");
 
@@ -124,6 +126,16 @@ public class ArquiteturaTest {
                     "org.springframework.web.client..", "org.springframework.http..",
                     BASE + "competencia.adapter..", "jakarta.persistence..", "..entity..", "..repository..");
 
+    // 11) ASR-8 (RF01, ADR-006): cadastro e consulta são o núcleo estável. colaborador e catalogo
+    //     só dependem de si mesmos e do shared: não conhecem os componentes de IA (competencia),
+    //     a gamificação (aluno, curso, ...) nem um ao outro. Assim a IA evolui sem comprometer
+    //     o cadastro (RNF04), e o Colaborador continua independente do Aluno.
+    @ArchTest
+    static final ArchRule cadastro_nao_conhece_ia_nem_gamificacao = noClasses()
+            .that().resideInAnyPackage(BASE + "colaborador..", BASE + "catalogo..")
+            .should(dependerDeOutroModuloAlemDoShared())
+            .allowEmptyShould(false);
+
     // Atenção: a condição já registra a VIOLAÇÃO; por isso é usada com classes() e não
     // noClasses() (a dupla negação deixaria a regra vácua — foi pego por teste de mutação).
     private static ArchCondition<JavaClass> naoAcessarEntityOuRepositoryDeOutroModulo() {
@@ -138,6 +150,26 @@ public class ArquiteturaTest {
                             && !modulo(alvo).equals(modulo(origem));
                     if (alvoEhPersistencia && outroModulo && !DIVIDA_CONHECIDA.contains(alvo.getName())) {
                         eventos.add(SimpleConditionEvent.violated(dep, dep.getDescription()));
+                    }
+                }
+            }
+        };
+    }
+
+    /**
+     * Condição POSITIVA (registra como satisfeita a dependência para outro módulo que não o
+     * shared); usada com noClasses(), que reprova quando ela é satisfeita.
+     */
+    private static ArchCondition<JavaClass> dependerDeOutroModuloAlemDoShared() {
+        return new ArchCondition<>("depender de outro módulo além do shared") {
+            @Override
+            public void check(JavaClass origem, ConditionEvents eventos) {
+                for (Dependency dep : origem.getDirectDependenciesFromSelf()) {
+                    String destino = modulo(dep.getTargetClass());
+                    boolean outroModulo = destino != null && !"shared".equals(destino)
+                            && !destino.equals(modulo(origem));
+                    if (outroModulo) {
+                        eventos.add(SimpleConditionEvent.satisfied(dep, dep.getDescription()));
                     }
                 }
             }
