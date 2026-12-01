@@ -66,7 +66,7 @@ Cenários elaborados, derivados da US #1.
 - **Spring Boot 3.3.3** (`spring-boot-starter-web`, `spring-boot-starter-data-jpa`)
 - **Maven** (build e gerenciamento de dependências)
 - **JUnit 5** (Jupiter, via `spring-boot-starter-test`) — testes unitários de domínio e de service, escritos no estilo Given/When/Then dos cenários BDD
-- **JaCoCo 0.8.12** — cobertura de testes (100% nas classes de `domain` e 89,3% de cobertura total)
+- **JaCoCo 0.8.12** — cobertura de testes (100% nas classes de `domain` e 93,8% de cobertura total após o RF01)
 - **H2** — dependência runtime mantida no `pom.xml` (sem uso nos perfis atuais)
 - **PostgreSQL 16** — banco relacional de todos os perfis (dev, homol, prod)
 - **Docker / Docker Compose** — containerização da aplicação e orquestração (3 ambientes) com PostgreSQL, pgAdmin, Prometheus e Grafana
@@ -98,7 +98,9 @@ Módulos:
 - `evento` — módulo neutro da outbox transacional: `domain/EventoDeDominio`, `OutboxPublisher`, `OutboxDispatcher`, `ProcessadorDeEvento` e o adapter JPA da tabela `evento_outbox`
 - `notificacao` — consumidor do evento `CURSO_CONCLUIDO`: `NotificacaoCursoConcluidoConsumidor`, `EmailPort` e `LogEmailAdapter` (e-mail simulado no log)
 - `competencia` — RF02: classificação do nível de competência do aluno. `domain/NivelCompetencia`, porta `ClassificadorDeCompetenciaPort` e adapter REST (`adapter/ClassificadorMlRestAdapter`) que chama o `ml-service` (Python); depende de `aluno` (via `AlunoPort`)
-- `shared` — componentes transversais (`ApiExceptionHandler`, `RecursoNaoEncontradoException`, `ServicoExternoIndisponivelException`)
+- `colaborador` — RF01: cadastro e consulta de colaboradores. `domain/Colaborador` (matrícula única, e-mail válido), porta `ColaboradorPort`, adapter `ColaboradorJpaAdapter` (tabela `colaborador`). Independente de `aluno` e dos módulos de IA ([ADR-006](docs/arquitetura/ADR_RF01.md))
+- `catalogo` — RF01: catálogo de cursos. `domain/CursoCatalogo` (código único, carga horária), porta `CursoCatalogoPort`, adapter `CursoCatalogoJpaAdapter` (tabela própria `curso_catalogo`, separada da tabela `curso` da gamificação)
+- `shared` — componentes transversais (`ApiExceptionHandler`, `RecursoNaoEncontradoException`, `RecursoDuplicadoException`, `ServicoExternoIndisponivelException`)
 
 ### Serviço de ML (`ml-service/`)
 
@@ -128,11 +130,11 @@ docker build --target test ml-service
 cd ml-service && pip install -r requirements-dev.txt && pytest
 ```
 
-**Regras de arquitetura verificadas no build** (`ArquiteturaTest`, ArchUnit; estágio 2a do Jenkins): módulos sem ciclos; `domain` sem Spring/JPA; `entity`/`repository` de um módulo não são acessados por outro; services de `curso`, `assinatura` e `contribuicao` não conhecem JPA e acessam o aluno só pela `AlunoPort`; portas ficam no pacote `service`. Exceção conhecida e documentada no teste: `AlunoEntity` (dívida técnica, hoje restrita aos adapters e às associações JPA).
+**Regras de arquitetura verificadas no build** (`ArquiteturaTest`, ArchUnit; estágio 2a do Jenkins): módulos sem ciclos; `domain` sem Spring/JPA; `entity`/`repository` de um módulo não são acessados por outro; services de `curso`, `assinatura`, `contribuicao`, `colaborador` e `catalogo` não conhecem JPA; os de `curso`, `assinatura`, `contribuicao` e `competencia` acessam o aluno só pela `AlunoPort`; portas ficam no pacote `service`; `colaborador` e `catalogo` só dependem de si mesmos e do `shared` (regra 11: o cadastro não conhece a IA nem a gamificação). Exceção conhecida e documentada no teste: `AlunoEntity` (dívida técnica, hoje restrita aos adapters e às associações JPA).
 
 As decisões arquiteturais, a matriz de ASRs e as evidências estão em [docs/arquitetura](docs/arquitetura/README.md).
 
-> Banco com `ddl-auto=validate` (prod): antes do deploy, aplicar `scripts/sql/evento_outbox.sql` (tabela da outbox de eventos) e criar em `mes_de_contribuicoes` as colunas `encerrado boolean not null default false` e `vencedor_id bigint null references aluno(id)`.
+> Banco com `ddl-auto=validate` (prod): antes do deploy, aplicar `scripts/sql/evento_outbox.sql` (tabela da outbox de eventos), `scripts/sql/colaborador_catalogo.sql` (tabelas `colaborador` e `curso_catalogo`, RF01) e criar em `mes_de_contribuicoes` as colunas `encerrado boolean not null default false` e `vencedor_id bigint null references aluno(id)`.
 
 As classes de regra de negócio pura (`Aluno`, `Assinatura`, `Contribuicao`, `MesDeContribuicoes`) e o value object `Curso` são 100% cobertos por testes (fase BLUE do TDD).
 
@@ -145,6 +147,8 @@ SPA Vue 3 + Vite simples, criada apenas para testar e validar manualmente as fun
 - `src/components/MesesTab.vue` — registra contribuições, consulta ranking e encerra o mês (apuração do vencedor)
 - `src/components/AssinaturasTab.vue` — cria assinatura, registra pagamento e encerra/cancela assinatura
 - `src/components/CursosTab.vue` — registra conclusão de curso pelo aluno
+- `src/components/ColaboradoresTab.vue` — RF01: cadastra, lista e consulta colaboradores por id
+- `src/components/CatalogoTab.vue` — RF01: cadastra, lista e consulta cursos do catálogo por id
 
 ### Endpoints principais
 
@@ -161,10 +165,16 @@ SPA Vue 3 + Vite simples, criada apenas para testar e validar manualmente as fun
 | GET    | `/api/meses/{descricao}/ranking`               | Consulta o ranking do mês: uma linha por aluno, com `pontos` (soma dos pesos), em ordem decrescente |
 | POST   | `/api/alunos/{alunoNome}/classificacao`        | RF02: classifica o nível de competência do aluno pelo `ml-service`. 404 se o aluno não existir; 503 se o serviço de ML estiver indisponível (timeout de 2 s) |
 | POST   | `/api/meses/{descricao}/encerrar`              | Apura o vencedor do mês pela soma dos pesos (com sorteio em empate). Idempotente: o mês é apurado uma única vez; chamadas seguintes devolvem o mesmo vencedor sem novo curso. Mês encerrado não aceita novas contribuições (409) |
+| POST   | `/api/colaboradores`                           | RF01: cadastra colaborador `{matricula, nome, email, cargo?}`. 201 + `Location`; 400 dados inválidos; 409 matrícula repetida |
+| GET    | `/api/colaboradores`                           | RF01: lista os colaboradores (ordem de cadastro) |
+| GET    | `/api/colaboradores/{id}`                      | RF01: consulta um colaborador. 404 se não existir |
+| POST   | `/api/catalogo/cursos`                         | RF01: cadastra curso `{codigo, titulo, descricao?, cargaHoraria}`. 201 + `Location`; 400 dados inválidos; 409 código repetido |
+| GET    | `/api/catalogo/cursos`                         | RF01: lista o catálogo de cursos (ordem de cadastro) |
+| GET    | `/api/catalogo/cursos/{id}`                    | RF01: consulta um curso do catálogo. 404 se não existir |
 
 ## Arquitetura — C4 Model
 
-Documentação da arquitetura nos quatro níveis do C4 (Contexto, Containers, Componentes e Código), mais um diagrama dinâmico do fluxo de conclusão de curso. As decisões que levaram a este desenho estão nos ADRs em [docs/arquitetura](docs/arquitetura/README.md): [ADR-001](docs/arquitetura/ADR_desafio1.md) (monólito modular), [ADR-002](docs/arquitetura/ADR_desafio2.md) (Ports & Adapters) e [ADR-004](docs/arquitetura/ADR_desafio4.md) (Transactional Outbox).
+Documentação da arquitetura nos quatro níveis do C4 (Contexto, Containers, Componentes e Código), mais um diagrama dinâmico do fluxo de conclusão de curso. As decisões que levaram a este desenho estão nos ADRs em [docs/arquitetura](docs/arquitetura/README.md): [ADR-001](docs/arquitetura/ADR_desafio1.md) (monólito modular), [ADR-002](docs/arquitetura/ADR_desafio2.md) (Ports & Adapters), [ADR-004](docs/arquitetura/ADR_desafio4.md) (Transactional Outbox), [ADR-005](docs/arquitetura/ADR_RF02.md) (serviço de ML) e [ADR-006](docs/arquitetura/ADR_RF01.md) (cadastro de colaboradores e cursos, com C4 de componentes próprio).
 
 **Legenda das comunicações:** `[síncrono]` = chamada que aguarda a resposta (REST/JSON, JDBC, chamada em memória); `[assíncrono]` = entrega desacoplada depois do commit (outbox + dispatcher agendado).
 
