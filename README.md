@@ -75,6 +75,7 @@ Cenários elaborados, derivados da US #1.
 - **Jenkins (container)** — servidor de CI/CD
 - **Vue 3 + Vite** — frontend simples, sem lógica de negócio própria, usado apenas para validar manualmente os endpoints REST via navegador
 - **Node.js / NPM** — build e execução do frontend (local ou containerizado via Docker)
+- **Python 3.12 + FastAPI** — serviço `ml-service` de classificação de competência (RF02), com modelo simulado; testes com **pytest**
 
 ## Arquitetura
 
@@ -96,7 +97,25 @@ Módulos:
 - `contribuicao` — `domain/Contribuicao`, `domain/MesDeContribuicoes` + camadas de persistência/API (ranking e vencedor); depende de `aluno`
 - `evento` — módulo neutro da outbox transacional: `domain/EventoDeDominio`, `OutboxPublisher`, `OutboxDispatcher`, `ProcessadorDeEvento` e o adapter JPA da tabela `evento_outbox`
 - `notificacao` — consumidor do evento `CURSO_CONCLUIDO`: `NotificacaoCursoConcluidoConsumidor`, `EmailPort` e `LogEmailAdapter` (e-mail simulado no log)
-- `shared` — componentes transversais (`ApiExceptionHandler`, `RecursoNaoEncontradoException`)
+- `competencia` — RF02: classificação do nível de competência do aluno. `domain/NivelCompetencia`, porta `ClassificadorDeCompetenciaPort` e adapter REST (`adapter/ClassificadorMlRestAdapter`) que chama o `ml-service` (Python); depende de `aluno` (via `AlunoPort`)
+- `shared` — componentes transversais (`ApiExceptionHandler`, `RecursoNaoEncontradoException`, `ServicoExternoIndisponivelException`)
+
+### Serviço de ML (`ml-service/`)
+
+Serviço Python (FastAPI) que classifica o nível de competência: `INICIANTE`, `INTERMEDIARIO`, `AVANCADO` ou `ESPECIALISTA`. O modelo é **simulado** (`random.choice` + score aleatório): nenhum modelo é treinado ou carregado. Contrato e decisão em [ADR-005](docs/arquitetura/ADR_RF02.md).
+
+| Método | Endpoint                   | Descrição |
+|--------|----------------------------|-----------|
+| POST   | `/api/v1/classificacoes`   | Recebe `{colaboradorId, cursosConcluidos, premium}` e devolve `{colaboradorId, nivel, score, modeloVersao}` |
+| GET    | `/health`                  | `{"status":"UP"}` |
+
+```bash
+# testes do serviço Python (sem instalar Python, como na pipeline)
+docker build --target test ml-service
+
+# ou localmente
+cd ml-service && pip install -r requirements-dev.txt && pytest
+```
 
 **Regras de arquitetura verificadas no build** (`ArquiteturaTest`, ArchUnit; estágio 2a do Jenkins): módulos sem ciclos; `domain` sem Spring/JPA; `entity`/`repository` de um módulo não são acessados por outro; services de `curso`, `assinatura` e `contribuicao` não conhecem JPA e acessam o aluno só pela `AlunoPort`; portas ficam no pacote `service`. Exceção conhecida e documentada no teste: `AlunoEntity` (dívida técnica, hoje restrita aos adapters e às associações JPA).
 
@@ -129,6 +148,7 @@ SPA Vue 3 + Vite simples, criada apenas para testar e validar manualmente as fun
 | POST   | `/api/assinaturas/{alunoNome}/encerrar`        | Encerra/cancela a assinatura                 |
 | POST   | `/api/meses/{descricao}/contribuicoes`         | Registra contribuição do aluno no mês        |
 | GET    | `/api/meses/{descricao}/ranking`               | Consulta o ranking do mês: uma linha por aluno, com `pontos` (soma dos pesos), em ordem decrescente |
+| POST   | `/api/alunos/{alunoNome}/classificacao`        | RF02: classifica o nível de competência do aluno pelo `ml-service`. 404 se o aluno não existir; 503 se o serviço de ML estiver indisponível (timeout de 2 s) |
 | POST   | `/api/meses/{descricao}/encerrar`              | Apura o vencedor do mês pela soma dos pesos (com sorteio em empate). Idempotente: o mês é apurado uma única vez; chamadas seguintes devolvem o mesmo vencedor sem novo curso. Mês encerrado não aceita novas contribuições (409) |
 
 ## Arquitetura — C4 Model
@@ -475,11 +495,13 @@ O relatório de cobertura fica em `target/site/jacoco/index.html` (abrir no nave
 
 O projeto tem 3 ambientes, cada um com um perfil Spring (`application-<perfil>.properties`) e um arquivo Docker Compose próprio. O perfil é escolhido por `SPRING_PROFILES_ACTIVE` (padrão: `dev`).
 
-| Ambiente | Perfil  | Compose                   | Banco                  | App    | Frontend | Postgres | pgAdmin | Prometheus | Grafana |
-|----------|---------|---------------------------|------------------------|--------|----------|----------|---------|------------|---------|
-| dev      | `dev`   | `docker-compose.dev.yml`  | `gamificationdb_dev`   | 8080   | 5173     | 5432     | 5050    | —          | —       |
-| homol    | `homol` | `docker-compose.homol.yml`| `gamificationdb_homol` | 8081   | 5174     | 5433     | 5051    | 9091       | 3001    |
-| prod     | `prod`  | `docker-compose.prod.yml` | `gamificationdb_prod`  | 8082   | 5175     | —        | —       | 9092       | 3002    |
+| Ambiente | Perfil  | Compose                   | Banco                  | App    | ML      | Frontend | Postgres | pgAdmin | Prometheus | Grafana |
+|----------|---------|---------------------------|------------------------|--------|---------|----------|----------|---------|------------|---------|
+| dev      | `dev`   | `docker-compose.dev.yml`  | `gamificationdb_dev`   | 8080   | 8000    | 5173     | 5432     | 5050    | —          | —       |
+| homol    | `homol` | `docker-compose.homol.yml`| `gamificationdb_homol` | 8081   | 8001    | 5174     | 5433     | 5051    | 9091       | 3001    |
+| prod     | `prod`  | `docker-compose.prod.yml` | `gamificationdb_prod`  | 8082   | interno | 5175     | —        | —       | 9092       | 3002    |
+
+- O `app` encontra o serviço de ML por `ML_SERVICE_URL` (padrão `http://localhost:8000`; nos Compose, `http://ml-service:8000`). Em prod o `ml-service` não publica porta.
 
 - **homol** é o ambiente usado pelo pipeline Jenkins.
 - **prod** exige `DB_PASSWORD` no ambiente (sem valor padrão) e usa `ddl-auto=validate`: o schema precisa existir antes de subir a aplicação.
@@ -546,7 +568,7 @@ docker compose -f docker-compose.homol.yml up -d --build
 DB_PASSWORD=<senha> docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-O ambiente dev sobe 4 serviços: **app** (`:8080`), **postgres** (`:5432`), **pgadmin** (`:5050`, login `admin@admin.com` / `admin`) e **frontend** Vue (`:5173`, `npm run dev` no container, código montado como volume com hot reload). Homol e prod adicionam **prometheus** e **grafana** (login `admin` / `admin`); prod não tem pgAdmin.
+O ambiente dev sobe 5 serviços: **app** (`:8080`), **ml-service** (`:8000`, FastAPI, docs em `/docs`), **postgres** (`:5432`), **pgadmin** (`:5050`, login `admin@admin.com` / `admin`) e **frontend** Vue (`:5173`, `npm run dev` no container, código montado como volume com hot reload). Homol e prod adicionam **prometheus** e **grafana** (login `admin` / `admin`); prod não tem pgAdmin.
 
 Credenciais do PostgreSQL em dev/homol: usuário `postgres`, senha `postgres`. No pgAdmin, use host `postgres` (nome do serviço), porta `5432`.
 
@@ -572,8 +594,8 @@ docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
 
 1. Suba o Jenkins (comando acima), abra `http://localhost:8180`, informe a senha inicial, instale os plugins sugeridos e crie o usuário administrador.
 2. Crie um job **Pipeline** com *Pipeline script from SCM* (Git, `Jenkinsfile` na raiz) apontando para o repositório do projeto e execute **Build Now**.
-3. Stages: Checkout → JUnit + JaCoCo → PMD → Package → Build dos containers → Deploy HOMOL → Health check → Smoke test → Observabilidade. JaCoCo e PMD ficam arquivados no build.
-4. Ambiente HOMOL após o deploy: API `http://localhost:8081`, frontend `http://localhost:5174`, Prometheus `http://localhost:9091`, Grafana `http://localhost:3001` (admin/admin), pgAdmin `http://localhost:5051`.
+3. Stages: Checkout → Regras de Arquitetura (2a) → Consistência Transacional (2b) → Serviço ML com pytest (2c, `docker build --target test ml-service`) → JUnit + JaCoCo → PMD → Package → Build dos containers → Deploy HOMOL → Health check (app e ml-service) → Smoke test (inclui a classificação) → Observabilidade. JaCoCo e PMD ficam arquivados no build.
+4. Ambiente HOMOL após o deploy: API `http://localhost:8081`, serviço ML `http://localhost:8001`, frontend `http://localhost:5174`, Prometheus `http://localhost:9091`, Grafana `http://localhost:3001` (admin/admin), pgAdmin `http://localhost:5051`.
 
 ## Evidências
 
